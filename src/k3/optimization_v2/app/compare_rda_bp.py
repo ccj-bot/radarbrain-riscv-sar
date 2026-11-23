@@ -5,7 +5,7 @@ Both algorithms use identical complex echoes and the same final image grid.
 No real-data trajectory is invented by this experiment.
 """
 from pathlib import Path
-import argparse,ctypes,json,time,platform
+import argparse,ctypes,json,time,platform,sys
 import numpy as np
 from PIL import Image
 from fft_backend import fft,ifft,NAME as FFT_NAME,THREADS as FFT_THREADS
@@ -41,7 +41,7 @@ def make_rda_plan(nm,naz,nfft,dr,dx,fc,x,y):
  x_native=(np.arange(naz)-naz//2)*dx
  ix=np.floor((x-x_native[0])/dx).astype(int);wx=((x-x_native[0])/dx-ix).astype(np.float32)
  ix=np.clip(ix,0,naz-2)
- return {'indices':indices,'start':start,'stop':stop,'lower':lower,'fraction':fraction,'mask':mask,'phase':phase,'ix':ix,'wx':wx,'naz':naz,'nm':nm,'metadata':{'azimuth_fft':naz,'range_strip_bins':stop-start,'used_doppler_bins':len(indices),'RCMC':'linear interpolation at r=R0/D','azimuth_filter':'exp(+j4pi fc R0 D/c)','doppler_support_cycles_per_m':float(fmax*1.5)}}
+ return {'indices':indices,'start':start,'stop':stop,'lower':lower,'fraction':fraction,'mask':mask,'phase':phase,'ix':ix,'wx':wx,'naz':naz,'nm':nm,'aperture_dx_m':float(dx),'metadata':{'azimuth_fft':naz,'range_strip_bins':stop-start,'used_doppler_bins':len(indices),'RCMC':'linear interpolation at r=R0/D','azimuth_filter':'exp(+j4pi fc R0 D/c)','doppler_support_cycles_per_m':float(fmax*1.5)}}
 
 def rda_from_compressed(h,plan):
  strip=h[:,plan['start']:plan['stop']];naz=plan['naz'];nm=plan['nm']
@@ -76,7 +76,7 @@ def save_image(z,p):
  db=20*np.log10(np.maximum(abs(z)/max(float(abs(z).max()),1e-12),1e-8));Image.fromarray(np.uint8(np.clip((db+40)/40,0,1)*255)[::-1]).save(p)
 
 def main():
- p=argparse.ArgumentParser();p.add_argument('--output',type=Path,required=True);p.add_argument('--lib',type=Path);p.add_argument('--threads',type=int,default=4);p.add_argument('--repeat',type=int,default=3);p.add_argument('--range-fft',type=int,default=2048);p.add_argument('--scenario',choices=['narrow','original'],default='narrow');a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
+ p=argparse.ArgumentParser();p.add_argument('--output',type=Path,required=True);p.add_argument('--lib',type=Path);p.add_argument('--threads',type=int,default=4);p.add_argument('--repeat',type=int,default=3);p.add_argument('--range-fft',type=int,default=2048);p.add_argument('--scenario',choices=['narrow','original'],default='narrow');p.add_argument('--selected-rda',action='store_true',help='evaluate inverse DFT only at the final interpolated grid');a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
  nm=1000;nr=256;nfft=a.range_fft;naz=2048 if a.scenario=='narrow' else 8192;prf=10000;speed=3;dx=speed/prf;df=3e9/nr;first=77e9;fc=first+(nr-1)*df/2;dr=C/(2*nfft*df)
  apx=np.ascontiguousarray((np.arange(nm)-nm//2)*dx)
  points=np.array([[-.08,9.8],[0,10],[.08,10.2]])
@@ -87,14 +87,21 @@ def main():
  compress_times=[]
  for _ in range(a.repeat):t=time.perf_counter();h=compress(echo,nfft);compress_times.append((time.perf_counter()-t)*1000)
  t=time.perf_counter();plan=make_rda_plan(nm,naz,nfft,dr,dx,fc,x,y);plan_ms=(time.perf_counter()-t)*1000
- _=rda_from_compressed(h,plan);times=[]
- for _ in range(a.repeat):t=time.perf_counter();rda=rda_from_compressed(h,plan);times.append((time.perf_counter()-t)*1000)
+ if a.selected_rda:
+  sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'perf_lab'))
+  from rda_selected import SelectedRDA
+  t=time.perf_counter();selected=SelectedRDA(plan,forward_matrix=False);plan_ms+=(time.perf_counter()-t)*1000
+  focus=lambda h:selected.render(h,fft)
+ else:focus=lambda h:rda_from_compressed(h,plan)
+ _=focus(h);times=[]
+ for _ in range(a.repeat):t=time.perf_counter();rda=focus(h);times.append((time.perf_counter()-t)*1000)
  # RD visualization has Doppler on one axis, not the RDA spatial output.
  rd=np.fft.fftshift(np.fft.fft(h[:,plan['start']:plan['stop']],axis=0),axes=0).T
  save_image(rda,a.output/'rda.png');save_image(rd,a.output/'range_doppler.png')
  rm=metrics(rda,x,y,points)
  result={'mode':'broadside_synthetic_SAR_RDA','scenario':a.scenario,'machine':platform.machine(),'range_fft':nfft,'input_shape':[nm,nr],'output_shape':list(rda.shape),'PRF_Hz':prf,'speed_m_s':speed,'frequency_reference_hz':fc,'range_compression_ms':compress_times,'synthesis_ms':synth_ms,'RDA_plan_ms':plan_ms,'RDA_ms':times,'RDA_median_ms':float(np.median(times)),'RDA_peaks':rm,'plan':plan['metadata'],'normalization':'Each visualization normalized to own maximum; retained complex outputs support numerical inspection','scope':'Stationary-phase RDA with range-cell migration correction, broadside angular scene, identical input and final grid as BP'}
  result['fft_backend']=FFT_NAME;result['fft_threads_requested']=FFT_THREADS
+ result['inverse_method']='selected interpolated inverse DFT' if a.selected_rda else 'full FFT'
  arrays={'rda':rda,'x':x,'y':y,'points':points}
  if a.lib:
   fn=bp_reference(h,qx,qy,apx,dr,fc,a.lib,a.threads);bt=[]

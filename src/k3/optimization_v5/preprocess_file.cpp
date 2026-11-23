@@ -6,6 +6,9 @@
 #include <cstring>
 #include <fstream>
 #include <vector>
+#ifdef K3_PERF_PREPROCESS
+#include "perf_preprocess.hpp"
+#endif
 static cv::Mat read_rgb(const char* path){
  std::ifstream f(path,std::ios::binary);if(!f)return {};
  unsigned char h[54];f.read(reinterpret_cast<char*>(h),54);if(f.gcount()!=54)return {};
@@ -28,19 +31,34 @@ static cv::Mat read_rgb(const char* path){
  if(!png_image_finish_read(&image,nullptr,rgb.data,0,nullptr)){png_image_free(&image);return {};}
  png_image_free(&image);return rgb;
 }
+#ifdef K3_PERF_PIXEL_I8
+extern "C" int preprocess_pixel_i8(const char* path,int rotation,int size,int8_t* out,double* meta){
+#else
 extern "C" int preprocess_file(const char* path,int rotation,int size,float* out,double* meta){
+#endif
  try {
   cv::setNumThreads(1);
+  cv::Mat rotated,resized;int source_w,source_h;
+#ifdef K3_PERF_PREPROCESS
+  MappedBmp mapping;
+  bool bgr=mapping.rotated(path,rotation,rotated,source_w,source_h);
+  if(!bgr)
+#endif
+  {
   cv::Mat rgb=read_rgb(path);if(rgb.empty())return -2;
-  cv::Mat rotated,resized;
+  source_w=rgb.cols;source_h=rgb.rows;
   if(rotation==90)cv::rotate(rgb,rotated,cv::ROTATE_90_CLOCKWISE);
   else if(rotation==180)cv::rotate(rgb,rotated,cv::ROTATE_180);
   else if(rotation==270)cv::rotate(rgb,rotated,cv::ROTATE_90_COUNTERCLOCKWISE);
   else rotated=rgb;
+  }
   const double ratio=std::min(double(size)/rotated.rows,double(size)/rotated.cols);
   const int nw=int(std::nearbyint(rotated.cols*ratio)),nh=int(std::nearbyint(rotated.rows*ratio));
   const int left=int(std::nearbyint((size-nw)/2.0-.1)),top=int(std::nearbyint((size-nh)/2.0-.1));
   cv::resize(rotated,resized,cv::Size(nw,nh),0,0,cv::INTER_LINEAR);
+#ifdef K3_PERF_PREPROCESS
+  perf_pack(resized,bgr,size,left,top,out);
+#else
   const int plane=size*size;const float pad=float(114)/float(255);
   for(int i=0;i<3*plane;++i)out[i]=pad;
   for(int y=0;y<nh;++y){
@@ -51,7 +69,8 @@ extern "C" int preprocess_file(const char* path,int rotation,int size,float* out
     out[2*plane+offset+x]=float(row[3*x+2])/float(255);
    }
   }
-  meta[0]=ratio;meta[1]=left;meta[2]=top;meta[3]=rgb.cols;meta[4]=rgb.rows;
+#endif
+  meta[0]=ratio;meta[1]=left;meta[2]=top;meta[3]=source_w;meta[4]=source_h;
   return 0;
  }catch(...){return -1;}
 }

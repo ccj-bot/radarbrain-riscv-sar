@@ -22,7 +22,7 @@ git status
 日常同步：先在工作区干净时 `git pull --ff-only`，然后修改代码。提交时明确选择修改的文件，例如：
 
 ```powershell
-git add -- README.md docs src hardware .gitignore .gitattributes AGENTS.md
+git add -- README.md docs/K3_REPLAY.md
 git diff --cached --stat
 git diff --cached --name-only
 git commit -m "Describe the change"

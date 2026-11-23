@@ -1,10 +1,10 @@
 """Portable SAR ONNX detection: Pillow/NumPy I/O, polygon NMS, timed inference."""
 from pathlib import Path
-import argparse, csv, hashlib, json, math, time, platform, ctypes
+import argparse, csv, hashlib, json, math, os, time, platform, ctypes
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-ROOT=Path(__file__).resolve().parents[1]
+ROOT=Path(os.environ.get('K3_ROOT',Path(__file__).resolve().parents[1]))
 import sys
 sys.path[:0]=[str(ROOT/'app'),str(ROOT/'optimization_v3/app')]
 COMPACT_NAMES=['tree','manhole','bench','hydrant','trunk','bike','light','person','walker','roadblock','handrail','rider','tricycle','bush','bin','guidepost','car','fence','stair','building']
@@ -110,6 +110,7 @@ def main():
     parser.add_argument('--conf',type=float,default=.2)
     parser.add_argument('--iou',type=float,default=.7)
     parser.add_argument('--save-raw',action='store_true')
+    parser.add_argument('--perf-libs',type=Path,help='use separately built RVV preprocessing and checked candidate scan')
     args=parser.parse_args()
     global RESIZE_BACKEND
     RESIZE_BACKEND=args.resize
@@ -129,8 +130,14 @@ def main():
         providers=['SpaceMITExecutionProvider','CPUExecutionProvider'] if args.backend=='spacemit' else ['CPUExecutionProvider']
         t=time.perf_counter();session=ort.InferenceSession(str(weight),sess_options=options,providers=providers);load_ms=(time.perf_counter()-t)*1000
         input_name=session.get_inputs()[0].name
-        from preprocess_file import prepare_file
+        from preprocess_file import prepare_file, use_library
         from nms_native import decode_horizontal
+        checked=None
+        if args.perf_libs:
+            sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'perf_lab'))
+            from fast_post import CheckedDecoder
+            use_library(args.perf_libs/'libpre_fast.so')
+            checked=CheckedDecoder(args.perf_libs/'libscan.so')
         first,_,_=prepare_file(files[0],args.rotation)
         for _ in range(args.warmup):session.run(None,{input_name:first})
         records=[];rows=[]
@@ -139,8 +146,12 @@ def main():
             times=[]
             for _ in range(args.repeat):
                 t=time.perf_counter();raw=session.run(None,{input_name:x})[0];times.append((time.perf_counter()-t)*1000)
-            if not np.isfinite(raw).all():raise RuntimeError('Non-finite model output')
-            t=time.perf_counter();detections=decode_horizontal(raw,model,args.conf,args.iou)
+            if checked is None and not np.isfinite(raw).all():raise RuntimeError('Non-finite model output')
+            t=time.perf_counter()
+            if checked:
+                detections=checked(raw,args.conf,args.iou)
+            else:
+                detections=decode_horizontal(raw,model,args.conf,args.iou)
             for j,d in enumerate(detections):
                 poly=original_coordinates(d['polygon_input'],pre,image_size,args.rotation)
                 d['polygon_original']=poly.tolist()
@@ -167,7 +178,7 @@ def main():
         result={'model':model,'weight_sha256':hashlib.sha256(weight.read_bytes()).hexdigest(),'runtime':ort.__version__,'providers':session.get_providers(),
                 'machine':platform.machine(),'backend':args.backend,'threads':args.threads,'warmup':args.warmup,'repeat':args.repeat,'session_load_ms':load_ms,
                 'preprocessing':f'{args.resize} bilinear RGB letterbox 640, rotation clockwise90 by default; compare using identical input tensors',
-                'conf':args.conf,'iou':args.iou,'images':records}
+                'conf':args.conf,'iou':args.iou,'perf_kernels_enabled':checked is not None,'images':records}
         if args.profile:
             profile_path=session.end_profiling();events=json.loads(Path(profile_path).read_text(encoding='utf8'));counts={}
             for e in events:

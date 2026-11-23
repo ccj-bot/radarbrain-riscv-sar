@@ -1,15 +1,12 @@
-# 雷达智脑K3实机部署 INT8更新版
+# K3 板端成像与检测
 
-固定根目录 /root/radarbrain_k3_20261108 。最新入口：
+| 输入 → 输出 | 入口 | 需要 YOLO 权重 |
+| --- | --- | --- |
+| 完整 ADC 帧 → 扇形 Gray8 / RGB | [image_adc.py](perf_lab/image_adc.py) | 否 |
+| 已有图片 → 原图坐标框 | [replay_k3.py](perf_lab/replay_k3.py)；原版入口 [run_int8.sh](optimization_v5/run_int8.sh) | 是 |
+| H.264 文件 → 逐帧检测结果 | [replay_video.py](perf_lab/replay_video.py) | 是 |
+| 完整 ADC 帧 → 逐帧检测结果，可选显示图 | [replay_adc_3cm.sh](perf_lab/replay_adc_3cm.sh) | 是 |
 
-```bash
-cd /root/radarbrain_k3_20261108/optimization_v5
-./run_int8.sh
-./run_pipeline.sh
-```
+准备环境、编译和复跑见 [板端命令](../../docs/K3_REPLAY.md)。[硬件图册](../../docs/K3_HARDWARE_DATAFLOW.md)说明 X100 通用核、RVV 和进迭 A100 AI 核分别承担哪些计算。
 
-optimization_v4提供厂商INT8模型、量化源码和浮点解码，optimization_v5提供原生BMP/PNG读取、前处理与NMS；v3保留混合精度参考，v2保留RDA/BP及真实bin RD。
-板端已有隔离runtime，无需再次安装。新设备按原setup_runtime.sh重建项目内运行库，核对RUNTIME_PACKAGES.json和environment.json；模型使用厂商SpaceMIT后端。
-本次额外依赖的libpng16为板端已有系统运行库，build_native.sh只在项目目录获取编译头文件。其他格式沿用Pillow和v3原生前处理。
-模型原件与校准输入分别位于证明材料/模型源文件和INT8校准与检查输入，量化复现方法见optimization_v4/量化复现/README.md。
-完整SAR采集、成像和FPGA图像接口继续联调。原混合精度和历史文件均保留，按版本目录区分。
+原部署以 `/root/radarbrain_k3_20261108` 为根目录。v5 负责原生图片读取、前处理与 NMS，依赖 v4 厂商 INT8 模型、v3 前处理和根目录 `app/`；v2 的 RDA、BP 和 RD 仍是独立入口。新板准备依赖时核对 [运行库清单](RUNTIME_PACKAGES.json) 和 [运行说明](../../docs/RUNNING.md)。权重和校准输入只在本地；[量化说明](optimization_v4/量化复现/README.md)不包含模型文件。

@@ -1,0 +1,119 @@
+{
+  "schema": 1,
+  "date": "2026-11-23",
+  "scope": "Frozen figure inputs: hot ADC frontend, historical K3 replay, four host scheduling intervals, aggregate graph counts. No ADC or model tensors.",
+  "bench": {
+    "i7": {
+      "host_to_host": {
+        "p50_ms": 0.3658655,
+        "p95_ms": 0.6909788
+      }
+    },
+    "rtx": {
+      "host_to_host": {
+        "p50_ms": 0.63195,
+        "p95_ms": 1.1015549999999998
+      },
+      "device_resident": {
+        "p50_ms": 0.36860000000000004,
+        "p95_ms": 0.8517899999999997
+      }
+    },
+    "k3": {
+      "host_to_host": {
+        "p50_ms": 1.3649145,
+        "p95_ms": 1.39127015
+      }
+    }
+  },
+  "hour": {
+    "scheduled_frames": 108000,
+    "count": {
+      "completed": 108000
+    },
+    "latency_ms": {
+      "arrival_to_boxes_ms": {
+        "p50": 61.3,
+        "p95": 63.15
+      }
+    }
+  },
+  "footprint": {
+    "active_pixels": 1861683,
+    "detector_input_active_neighbors": 428508
+  },
+  "trace": {
+    "frame_count": 60,
+    "display_frames": [
+      {
+        "i": 20,
+        "slot": 1,
+        "due_ms": 666.6666666715173,
+        "read_start": 667.038392,
+        "read_end": 668.294181,
+        "fft_end": 672.276004,
+        "remap_end": 693.173575,
+        "gray_start": 693.416699,
+        "tensor_ready": 700.697472,
+        "detect_start": 700.810138,
+        "detect_end": 729.138648
+      },
+      {
+        "i": 21,
+        "slot": 2,
+        "due_ms": 699.9999999970896,
+        "read_start": 700.335264,
+        "read_end": 701.34622,
+        "fft_end": 704.261421,
+        "remap_end": 725.378158,
+        "gray_start": 725.570407,
+        "tensor_ready": 732.945055,
+        "detect_start": 733.103679,
+        "detect_end": 760.965774
+      },
+      {
+        "i": 22,
+        "slot": 0,
+        "due_ms": 733.3333333372138,
+        "read_start": 733.634845,
+        "read_end": 735.257382,
+        "fft_end": 738.911247,
+        "remap_end": 759.65086,
+        "gray_start": 760.003693,
+        "tensor_ready": 770.097417,
+        "detect_start": 770.260999,
+        "detect_end": 798.072011
+      },
+      {
+        "i": 23,
+        "slot": 1,
+        "due_ms": 766.6666666627862,
+        "read_start": 766.973966,
+        "read_end": 767.889464,
+        "fft_end": 769.859584,
+        "remap_end": 791.79686,
+        "gray_start": 792.024568,
+        "tensor_ready": 799.417799,
+        "detect_start": 799.536465,
+        "detect_end": 827.603392
+      }
+    ]
+  },
+  "graph_counts": {
+    "QuantizeLinear": 306,
+    "DequantizeLinear": 394,
+    "Conv": 88,
+    "Sigmoid": 78,
+    "Mul": 80,
+    "Split": 11,
+    "Add": 16,
+    "Concat": 21,
+    "MaxPool": 3,
+    "Reshape": 11,
+    "Transpose": 3,
+    "MatMul": 2,
+    "Softmax": 2,
+    "Resize": 2,
+    "Sub": 2
+  }
+}
