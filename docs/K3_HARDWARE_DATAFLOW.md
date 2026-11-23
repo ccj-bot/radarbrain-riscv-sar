@@ -45,6 +45,8 @@ python src/k3/perf_lab/fft_lesson/hardware_atlas.py --out build/k3-atlas
 
 ### 图 2：为什么 K3 的前端耗时较长？
 
+图 2 和下述分段保留了原三平台在同一版源码上的测量。后续 K3 同板四线程配对中，RVV 解包和移位调整将前端 p50 从 **1.557 降到 1.413 ms**；全幅灰度仍约 53 帧/s。不同配置走哪种数据布局、为何联合回放仍用四线程，见[换 chirp 后的测量和坐标核对](K3_CHIRP_PROFILES.md)。
+
 图 2 测的是 X100 通用核的双精度 FFT 前端；A100 推理、RVV 样条和跨帧流水都在计时边界以外。用[分段计时脚本](../src/k3/perf_lab/fft_lesson/bench_fftw_stages.py)在同一帧上再次预热 40 次、计时 240 次，检查两段组合的复数结果与未拆分入口逐项相同：
 
 | 同一轮实测，中位数（ms） | i7-13650HX | K3 X100 | K3 多用 |
@@ -65,7 +67,7 @@ python src/k3/perf_lab/fft_lesson/hardware_atlas.py --out build/k3-atlas
 4. **批量列 FFT。** 一个 FFTW `plan_many` 请求 16 个独立的 128 点 FFT，`istride=16`、`idist=1`。有效列 20…1003 共 984 列，最后一带只有 8 个真实列，其余补零，写回也只写 8 列。输出按未移位 p 的奇偶变号，再写到 `q=(p+64) mod 128`，所以 q=64 是零多普勒。此时仍是复数谱，还不是扇形像素。
 5. **蝶形在干什么。** 附图 A 用八个复数把算法展开：按 `0,4,2,6,1,5,3,7` 的位反转序输入；三级依次合并 2、4、8 点子问题。每个蝶形先算 `t=b·exp(−2πij/L)`，再产出 `a+t`、`a−t`。这解释为什么一个频点依赖许多采样，不规定 FFTW/cuFFT 必须按此级数、此基数或每拍一个蝶形工作。
 
-对应实现：[采样、批量计划和列写回](../src/k3/perf_lab/nx_front.cpp)、[逐步 NumPy 参考](../src/k3/perf_lab/fft_lesson/adc_fft.py)。
+图 3 展开的是图 2 测量时的 128-chirp 实现。当前行主序分块版可以直接按移位后的行序取样，不必再对输出奇数行变号；末带未用的列独立变换、不参与写回。这样也适用于奇数个 chirp，此时不能用奇偶变号代替输入循环移位。对应实现：[采样、批量计划和列写回](../src/k3/perf_lab/nx_front.cpp)、[可指定 chirp 数和采样点数的逐步 NumPy 参考](../src/k3/perf_lab/fft_lesson/adc_fft.py)。
 
 ## 图 4：RVV 怎样处理一个插值单元
 

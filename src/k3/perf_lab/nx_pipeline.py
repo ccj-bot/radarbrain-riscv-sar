@@ -60,7 +60,7 @@ class NxPipeline:
         except BaseException:self.free.put(slot);raise
         f,pw,x=self.frames[slot];r=self.nx.remap
         def img():
-            t=monotonic();source=read();u=monotonic();spec=source if spectrum else self.nx.front.full(source);v=monotonic()
+            t=monotonic();source=read();u=monotonic();spec=source if spectrum else self.nx.front.complete(source);v=monotonic()
             maximum=None
             if self.engine!='paired':f.update(spec)
             else:maximum=r.compact_power(spec,f,pw)

@@ -13,6 +13,7 @@ K3 可以从一帧已完成的 ADC 录制文件独立生成扇形图，也可以
 - **学习与运行：** [板端构建与三种回放命令](docs/K3_REPLAY.md) · [NX、K3、FPGA 各自的运行入口](docs/RUNNING.md)。
 - **读架构：** [八页硬件架构图：CPU / GPU / K3、二维 FFT、RVV、YOLO、板端时序](docs/K3_HARDWARE_DATAFLOW.md)。用 Python 标准库就能重建浏览器图册；有桌面 Visio 时还可以生成可编辑原图。
 - **看性能边界：** [同一帧在三个平台上的 FFT 对照及 K3 分段复测](docs/K3_HARDWARE_DATAFLOW.md#fft-frontend)。三平台同条件比较的是 FFT 前端；整条检测链只在 K3 验证。
+- **换 chirp 或波形：** [配置、坐标和 K3 对照实测](docs/K3_CHIRP_PROFILES.md)。支持单 TX 等间隔的奇数和偶数 chirp。四线程同板实录复测，FFT 中位耗时 1.557 → 1.413 ms；全幅灰度仍约 53 帧/s。
 
 | 路径 | 内容 |
 | --- | --- |

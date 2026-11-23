@@ -12,7 +12,7 @@
 
 这些命令在已准备好工具链和依赖的 **RISC-V K3** 上执行，不操作雷达驱动。需要 GCC/C++17、OpenMP、FFTW 双精度、OpenCV 开发头文件、NumPy 和 Pillow；推理另需与现有部署匹配的 SpaceMIT ONNX Runtime 和原项目的 Python 模块。H.264 解码使用本地 FFmpeg 和 ffprobe。已有板端部署沿用 `/root/radarbrain_k3_20261108`；模型与录制不在仓库里。
 
-在源码仓库根目录开始，`NX` 设为你的**会话目录**，不是单个 bin。该目录中应有 `imaging_input.json`，其 `raw_directory` 指向包含已完成 `segment_*.bin` 的子目录。这里的配置是单发射、128 个 chirp、每个 1024 点、4I+4Q 小端 int16，每帧 2 MiB。
+在源码仓库根目录开始，`NX` 设为你的**会话目录**，不是单个 bin。该目录中应有 `imaging_input.json`，其 `raw_directory` 指向包含已完成 `segment_*.bin` 的子目录。历史示例是单发射、128 个 chirp、每个 1024 点、4I+4Q 小端 int16，每帧 2 MiB。更换 chirp 数、帧内间隔或波形时沿用同一入口；保留录制的 `radar_config_snapshot.cfg` 和完整仓库中的采集配置解析器。支持范围、如何选择历史和物理坐标，见[不同 chirp 的回放说明](K3_CHIRP_PROFILES.md)。
 
 ```sh
 LAB="$(pwd)/src/k3/perf_lab"
@@ -35,7 +35,7 @@ python3 "$LAB/image_adc.py" --data "$NX" --libs "$LIB" --velocity-mps 1 \
   --format gray --output "$OUT/gray"
 ```
 
-输出 2668×1334 的全幅灰度 PNG。用 `--format rgb` 生成原色 RGB。测量图像计算吞吐时用 `--benchmark-frames 200 --no-png` 和新的输出目录；包含热文件读取与整图生成，不计磁盘 PNG 编码。完整图片或视频已经准备好时可以跳过这一步，直接识别。
+历史配置输出 2668×1334 的全幅灰度 PNG。用 `--format rgb` 生成原色 RGB。`--geometry contract --fft-layout auto` 按录制波形生成坐标，并对当前尺寸试两种 FFT 内存布局；两项选择均写入 `imaging.json`。测量图像计算吞吐时用 `--benchmark-frames 200 --no-png` 和新的输出目录；包含热文件读取与整图生成，不计磁盘 PNG 编码。完整图片或视频已经准备好时可以跳过这一步，直接识别。
 
 ## 只识别
 

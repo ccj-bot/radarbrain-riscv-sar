@@ -16,6 +16,7 @@ def main():
     p.add_argument('--slots',type=int,default=3);p.add_argument('--threads',type=int,default=4);p.add_argument('--rate',type=float,default=30);p.add_argument('--seconds',type=float,default=60)
     p.add_argument('--spacing',type=float,default=.03);p.add_argument('--preview-every',type=int,default=0);p.add_argument('--audit-every',type=int,default=97)
     p.add_argument('--az-tile',type=int,choices=[0,4,8,16,32,64],default=0)
+    p.add_argument('--fft-threads',type=int,choices=range(1,9));p.add_argument('--fft-layout',choices=['rows','packed','auto'],default='rows')
     p.add_argument('--fresh-proposal',action='store_true')
     p.add_argument('--runtime',choices=['python','native','native-bind','isolated'],default='python');p.add_argument('--worker-period',type=int,default=8192)
     p.add_argument('--adc-buffer',choices=['allocate','reuse'],default='allocate');p.add_argument('--stage-mode',choices=['three','two'],default='three')
@@ -51,9 +52,12 @@ def main():
         nx.gray.close();nx.gray=nx.image=nx.raster=nx.active_gray=None
         if a.runtime!='python':
             d.close();ds=Detectors(st,a.root,a.libs,a.model,runtime=a.runtime,worker_period=a.worker_period);route,d=ds.select(nx.remap.shape)
-        if a.az_tile:
+        if a.az_tile or a.fft_threads or a.fft_layout!='rows':
             from nx_cpu import NxFront
-            nx.front.close();nx.front=NxFront(a.libs/'libnx_front.so',nx.na,nx.nr,ni,az_tile=a.az_tile);st.callback(nx.front.close)
+            nx.fft_threads=a.fft_threads or ni
+            if a.host_layout!='shared' and nx.fft_threads>ni:raise ValueError('FFT workers exceed imaging CPU set')
+            nx.front.close();nx.front=NxFront(a.libs/'libnx_front.so',nx.na,nx.nr,nx.fft_threads,az_tile=a.az_tile);st.callback(nx.front.close)
+            nx.fft_selection=nx.front.select_layout(a.fft_layout,nx.read(nx.files[0]) if a.fft_layout=='auto' else None)
         warm=True
         def audit(i,x,raw,boxes):
             if warm or i%inputs not in checked or i%a.audit_every==0:
@@ -122,7 +126,7 @@ def main():
         if counts['completed']!=counts['accepted'] or (scheduled is not None and scheduled!=counts['completed']+counts['source_missed']+counts['queue_drop']):raise RuntimeError('source accounting mismatch')
         report={'scope':'actual NxPipeline, page-cached file read -> independent frame FFT -> full 3 cm (unless separately labeled) natural spline and current normalization -> tensor -> YOLO -> boxes. No acquisition or motion calibration. Optional preview is full Gray8 or model-resolution RGB with hash; no PNG encode.',
             'nx_data':[f.name for f in nx.files],'source_kind':kinds,'source_sha256':[hashlib.sha256(f.read_bytes()).hexdigest() for f in nx.files],'mode':'spline-cell','spacing_m':a.spacing,'scenario_velocity_mps':1.,
-            'engine':a.engine,'footprint':a.footprint,'az_tile':a.az_tile,'runtime':a.runtime,'fresh_proposal':a.fresh_proposal,'slots':a.slots,'slot_bytes':done['slot_bytes'],'histogram_proof':done['histogram_proof'],'threads':a.threads,'seconds':a.seconds,'input_rate_Hz':a.rate,
+            'engine':a.engine,'footprint':a.footprint,'az_tile':a.az_tile,'fft_threads':nx.fft_threads,'fft_plan':nx.fft_selection,'runtime':a.runtime,'fresh_proposal':a.fresh_proposal,'slots':a.slots,'slot_bytes':done['slot_bytes'],'histogram_proof':done['histogram_proof'],'threads':a.threads,'seconds':a.seconds,'input_rate_Hz':a.rate,
             'host_layout':a.host_layout,'stage_mode':a.stage_mode,'adc_buffer':a.adc_buffer,'image_threads':ni,'gray_threads':ng,'workers':done['workers'],'preview_size':a.preview_size,
             'scheduled_frames':scheduled,'wall_s':wall,'completed_fps':counts['completed']/wall,'count':dict(counts),'model_sha256':d.model_hash,'preview_every':a.preview_every,
             'latency_ms':{k:v.stats() for k,v in lat.items()},'arrival_by_source_kind_ms':{k:{'frames':v.n,**v.stats()} for k,v in by_kind.items()},'byte_audit':{'every':a.audit_every,'by_source':dict(checked),'hashes':[{'tensor':x[0],'raw':x[1],'detections':len(x[2]),'preview':preview_hash[i]} for i,x in seq_ref.items()]},

@@ -95,6 +95,25 @@ def form(*, target_fps: float | None = None) -> dict:
 
 
 class TimingSyncEvidenceTests(unittest.TestCase):
+    def test_k3_wire_layout_and_only_selected_chirp_overrides(self) -> None:
+        temporary, root = self._root()
+        with temporary:
+            cfg = root / "template.cfg"
+            original = cfg.read_text()
+            self.assertIsNone(derive_radar_timing(cfg)["adc_word_layout"])
+            transport = ("adcBits=2;\nadcBitsD=2;\nadcFmt=1;\nrxChanEn=15;\n"
+                         "iqSwapSel=0;\nchInterleave=0;\nlaneFmtMap=0;\nlaneParamCfg=1;\n")
+            offsets = "startFreqVar=0;\nfreqSlopeVar=0;\nidleTimeVar=0;\nadcStartTimeVar=0;\n"
+            recorded = transport + original.replace("txEnable=1;", offsets + "txEnable=1;")
+            cfg.write_text(recorded)
+            checked = derive_radar_timing(cfg)
+            self.assertEqual(checked["adc_word_layout"], "I0I1I2I3Q0Q1Q2Q3-le-i16")
+            self.assertTrue(checked["selected_chirp_offsets_zero"])
+            cfg.write_text(recorded.replace("iqSwapSel=0;", "iqSwapSel=1;").replace("idleTimeVar=0;", "idleTimeVar=1;"))
+            changed = derive_radar_timing(cfg)
+            self.assertIsNone(changed["adc_word_layout"])
+            self.assertFalse(changed["selected_chirp_offsets_zero"])
+
     def _root(self) -> tuple[tempfile.TemporaryDirectory[str], Path]:
         temporary = tempfile.TemporaryDirectory()
         root = Path(temporary.name)

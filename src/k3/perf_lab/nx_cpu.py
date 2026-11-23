@@ -1,5 +1,6 @@
 """Offline NX profile on K3, with no connection to acquisition. One plan per geometry and caller."""
 import ctypes as ct
+from time import perf_counter_ns
 import weakref
 from pathlib import Path
 import numpy as np
@@ -31,13 +32,50 @@ class NxFront:
                 self._az=_abi(lib,'nx_azimuth_strip',[P,P,I,P],None)
             except BaseException:self.close();raise
         self.ring=np.empty((na,nr),'D');self.spectrum=np.empty_like(self.ring);self.reset()
+        self._packed=None
+    def enable_packed(self):
+        """Prepare one reusable strip-major buffer; call once on an idle plan."""
+        if not self._release.alive or not self.az_tile:raise ValueError('open strip FFT plan required')
+        if _abi(self.lib,'nx_front_pack_plan',[P],I)(self.handle):raise MemoryError('packed FFT arena')
+        self._packed=_abi(self.lib,'nx_full_packed',[P,P,I,P],None)
+    def select_layout(self,layout,example=None):
+        """Select once per idle plan; the probe never provides an output to the replay."""
+        if layout not in ('rows','packed','auto'):raise ValueError('unknown complete-frame FFT layout')
+        if not self._release.alive:raise RuntimeError('closed FFT plan')
+        if layout=='rows':
+            if self._packed is not None:self._use_rows()
+            return {'selected':'rows'}
+        self.enable_packed()
+        if layout=='packed':return {'selected':'packed'}
+        reference=self.full(example).copy()
+        error=np.abs(self.complete(example)-reference).max()/max(1.,np.abs(reference).max())
+        if not np.isfinite(error) or error>1e-11:raise ValueError('packed FFT differs from row layout')
+        calls=(self.full,self.complete);times=([],[])
+        for i in range(24):
+            for k in ((0,1) if i%2==0 else (1,0)):
+                t=perf_counter_ns();calls[k](example);elapsed=(perf_counter_ns()-t)/1e6
+                if i>=4:times[k].append(elapsed)
+        rows,packed=(np.percentile(v,[50,95]).tolist() for v in times)
+        choose=packed[0]<.95*rows[0] and packed[1]<=1.05*rows[1]
+        if not choose:self._use_rows()
+        return {'selected':'packed' if choose else 'rows','probe_p50_p95_ms':{'rows':rows,'packed':packed},
+                'one_frame_error_over_peak':float(error),'pairs':20}
+    def _use_rows(self):
+        _abi(self.lib,'nx_front_drop_pack',[P],None)(self.handle);self._packed=None
+    def complete(self,words):
+        """Borrow a spectrum for one complete frame. Only full() promises a row-major range ring."""
+        if self._packed is None:return self.full(words)
+        w=self._words(words)
+        if len(w)!=self.na:raise ValueError('incomplete single aperture')
+        self.reset();self._packed(self.handle,w.ctypes.data,self.lane,self.spectrum.ctypes.data)
+        return self.spectrum
     def reset(self):
         self.nvalid=0;self.head=0;self.next_id=None;self.epoch=None;self.next_time=None;self.period=None
     def _words(self,words):
         w=np.asarray(words)
         if w.ndim!=3 or w.shape[1:]!=(self.nr,8) or w.dtype!=np.dtype('<i2') or not 0<len(w)<=self.na:raise ValueError('expected little-endian int16 [chirp,range,8]')
         if not self._release.alive:raise RuntimeError('closed')
-        return np.ascontiguousarray(w)
+        return np.require(w,requirements=['C','A']) if not w.flags.aligned else np.ascontiguousarray(w)
     def full(self,words):
         w=self._words(words)
         if len(w)!=self.na:raise ValueError('incomplete single aperture')
@@ -63,15 +101,18 @@ class NxFront:
     def close(self):self._release()
 
 class NxRemap:
-    """Port of the NX 40 m, ±60 degree fan; accepts complex spectra. Velocity/PRF are explicit scenarios."""
-    def __init__(self,library,na,nr,velocity_mps,prf_hz,spacing_m,threads=4,mode='spline'):
+    """NX fan remapping; physical_axes=(positive-beat range span in m, wavelength in m)."""
+    def __init__(self,library,na,nr,velocity_mps,prf_hz,spacing_m,threads=4,mode='spline',*,physical_axes=None):
         if mode not in ('bilinear','spline','spline-cell','spline-speed'):raise ValueError('unsupported NX interpolation')
         lib=self.lib=_native(library);self.input_shape=(int(na),int(nr));shape=np.empty(2,np.int32)
-        create=_abi(lib,'nx_lut_create',[I,I,D,D,D,I,I,P],P);free=_abi(lib,'nx_lut_free',[P],None)
+        extra=() if physical_axes is None else tuple(physical_axes)
+        if physical_axes is not None and (len(extra)!=2 or not all(np.isfinite(x) and x>0 for x in extra)):raise ValueError('invalid physical axes')
+        create=_abi(lib,'nx_lut_create_profile' if extra else 'nx_lut_create',[I,I,D,D,D,I,I,P]+[D]*len(extra),P)
+        free=_abi(lib,'nx_lut_free',[P],None)
         self._exec=_abi(lib,'nx_lut_exec',[P,P,P],None);size=_abi(lib,'nx_lut_bytes',[P],ct.c_uint64)
         if mode=='spline-speed' and not hasattr(lib,'nx_set_velocity'):raise ValueError('speed retargeting needs a matching library')
         self.mode=mode;self.velocity_mps=velocity_mps
-        self.handle=create(na,nr,velocity_mps,prf_hz,spacing_m,threads,{'bilinear':0,'spline':1,'spline-cell':2,'spline-speed':3}[mode],shape.ctypes.data)
+        self.handle=create(na,nr,velocity_mps,prf_hz,spacing_m,threads,{'bilinear':0,'spline':1,'spline-cell':2,'spline-speed':3}[mode],shape.ctypes.data,*extra)
         if not self.handle:raise ValueError('invalid geometry, speed, PRF or spacing')
         self._release=weakref.finalize(self,free,self.handle);self.shape=tuple(map(int,shape));self.plan_bytes=int(size(self.handle))
         if hasattr(lib,'nx_lut_compact'):
@@ -111,4 +152,17 @@ class NxRemap:
         a=np.ascontiguousarray(active);out=_out(out,self.shape,np.uint8)
         if np.shares_memory(a,out):raise ValueError('overlapping buffers')
         self._scatter(self.handle,a.ctypes.data,out.ctypes.data);return out
+    def fixed_gray_raster(self):
+        """Return a read-only borrowed raster and its writer for this immutable plan only."""
+        if self.mode!='spline-cell' or not self._release.alive:raise ValueError('fixed grouped geometry required')
+        store=np.zeros(self.shape,'u1')
+        raster=store.view();raster.flags.writeable=False
+        run=_abi(self.lib,'nx_scatter_fixed_gray',[P,P,P],None)
+        def write(active):
+            if not self._release.alive:raise RuntimeError('closed remap')
+            if active.shape!=(1,self.active) or active.dtype!=np.uint8 or not active.flags.c_contiguous:
+                raise ValueError('wrong compact gray raster')
+            run(self.handle,active.ctypes.data,store.ctypes.data)
+            return raster
+        return raster,write
     def close(self):self._release()

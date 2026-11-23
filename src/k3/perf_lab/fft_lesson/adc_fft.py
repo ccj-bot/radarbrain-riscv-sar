@@ -1,4 +1,4 @@
-"""Read one completed NX 128-chirp frame, reproduce the K3 front end and trace a bin.
+"""Read a completed NX frame with declared dimensions, reproduce the K3 front end and trace a bin.
 
 Pure NumPy unless --k3-library is given. The input is a saved frame, not UDP packets.
 """
@@ -13,11 +13,14 @@ M, N = 128, 1024
 FRAME_BYTES = M * N * 8 * 2
 
 
-def read_frame(path):
+def read_frame(path, chirps=M, samples=N):
+    if not 4<=chirps<=32768 or not 128<=samples<=32768 or samples%2:
+        raise ValueError('expected at least four chirps and an even ADC length >= 128')
     blob = Path(path).read_bytes()
-    if len(blob) != FRAME_BYTES:
-        raise ValueError(f'Expected one {FRAME_BYTES}-byte frame in the declared NX 4I+4Q format')
-    words = np.frombuffer(blob, dtype='<i2').reshape(M, N, 8)
+    size=16*chirps*samples
+    if len(blob) != size:
+        raise ValueError(f'Expected one {size}-byte frame in the declared NX 4I+4Q format')
+    words = np.frombuffer(blob, dtype='<i2').reshape(chirps,samples,8)
     return blob, words
 
 
@@ -29,9 +32,8 @@ def transform(words):
     r[:, 1::2] *= -1                      # fixed sign convention of the NX front end
     r[:, :20] = 0
     r[:, -20:] = 0                       # keep the 1024 columns, set edges to zero
-    d = np.fft.fft(r, axis=0)             # one 128-point slow-time DFT per range bin
-    d[1::2, :] *= -1                     # unshifted Doppler index p
-    s = np.fft.fftshift(d, axes=0)        # q=(p+64)%128; zero Doppler at output row 64
+    d = np.fft.fft(np.fft.fftshift(r,axes=0), axis=0)
+    s = np.fft.fftshift(d, axes=0)        # zero Doppler at row floor(chirps/2), including odd lengths
     return x, r, s
 
 
@@ -40,13 +42,16 @@ def parts(z):
 
 
 def trace(blob, words, x, r, s, m=1, n=100, k=513, q=65):
-    if not (0 <= m < M and 0 <= n < N and 0 <= k < N and 0 <= q < M):
+    na,nr=x.shape
+    if not (0 <= m < na and 0 <= n < nr and 0 <= k < nr and 0 <= q < na):
         raise ValueError('indices outside frame')
-    b = (m*N+n)*16; p = (q-64) % M
+    b = (m*nr+n)*16; p = (q-na//2) % na
     # Independent direct sums for the illustrated bins, not another call to fft().
-    a = np.sum(x[m] * np.exp(-2j*np.pi*k*np.arange(N)/N))
-    direct_r = ((-1)**k)*a if 20 <= k < 1004 else 0j
-    direct_s = ((-1)**p)*np.sum(r[:, k]*np.exp(-2j*np.pi*p*np.arange(M)/M))
+    a = np.sum(x[m] * np.exp(-2j*np.pi*k*np.arange(nr)/nr))
+    direct_r = ((-1)**k)*a if 20 <= k < nr-20 else 0j
+    # Reindex the direct sum for the time shift. For even na this
+    # equals multiplying the unshifted DFT by (-1)**p; not so for odd na.
+    direct_s = np.sum(r[:, k]*np.exp(-2j*np.pi*p*((np.arange(na)+na//2)%na)/na))
     np.testing.assert_allclose([r[m,k],s[q,k]], [direct_r,direct_s], rtol=1e-10, atol=1e-6)
     return {'m':m, 'n':n, 'k':k, 'output_q':q, 'unshifted_p':p, 'byte_offset':b,
             'bytes_hex':blob[b:b+16].hex(' '), 'words_I0_to_Q3':words[m,n].tolist(),
@@ -58,15 +63,18 @@ def trace(blob, words, x, r, s, m=1, n=100, k=513, q=65):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('bin',type=Path);p.add_argument('--k3-library',type=Path)
-    for name,default in [('m',1),('n',100),('k',513),('q',65)]:
+    p.add_argument('--chirps',type=int,default=M);p.add_argument('--samples',type=int,default=N)
+    for name,default in [('m',1),('n',100),('k',None),('q',None)]:
         p.add_argument('--'+name,type=int,default=default)
-    a=p.parse_args();blob,w=read_frame(a.bin);x,r,s=transform(w)
-    rec={'source':a.bin.name,'sha256':hashlib.sha256(blob).hexdigest(),'bytes':len(blob),
+    a=p.parse_args();blob,w=read_frame(a.bin,a.chirps,a.samples);x,r,s=transform(w)
+    if a.k is None:a.k=a.samples//2+1
+    if a.q is None:a.q=a.chirps//2+1
+    rec={'source':a.bin.name,'dimensions':[a.chirps,a.samples],'sha256':hashlib.sha256(blob).hexdigest(),'bytes':len(blob),
          'numpy':np.__version__,'trace':trace(blob,w,x,r,s,a.m,a.n,a.k,a.q)}
     if a.k3_library:
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
         from nx_cpu import NxFront
-        nx=NxFront(a.k3_library,M,N,4,lane=0,az_tile=16)
+        nx=NxFront(a.k3_library,a.chirps,a.samples,4,lane=0,az_tile=16)
         try:
             actual=nx.full(w);cmp={}
             for label,ref,native in [('range',r,nx.ring),('range_doppler',s,actual)]:

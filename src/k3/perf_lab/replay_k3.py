@@ -38,18 +38,21 @@ class Detectors:
 
 class NxSingleFrame:
     """Own the math plans for exactly one independently timed physical frame at a time."""
-    def __init__(self,stack,data,libs,velocity,spacing,threads,mode,az_tile=0):
+    def __init__(self,stack,data,libs,velocity,spacing,threads,mode,az_tile=0,geometry='auto',fft_threads=None,fft_layout='rows'):
         from nx_cpu import NxFront,NxRemap
-        from intensity_gray import GrayRenderer
+        from nx_profile import resolve_profile
         self.meta=m=json.loads((data/'imaging_input.json').read_text())
-        if m.get('schema')!='nx-radar-imaging-input/v1' or m.get('sample_encoding')!='little_endian_int16_complex' or m.get('frames_per_bin')!=1:raise ValueError('unsupported physical-frame contract')
-        na,nr=self.na,self.nr=int(m['chirps_per_frame']),int(m['adc_samples'])
-        if m['bytes_per_chirp']!=nr*16 or m['segment_bytes']!=na*nr*16 or m.get('tx_sequence')!=[0]:raise ValueError('expected this single-TX 4I+4Q profile')
+        self.profile=p=resolve_profile(m,geometry,data/'radar_config_snapshot.cfg')
+        na,nr=self.na,self.nr=p.chirps,p.samples
         self.raw=(data/m['raw_directory']).resolve()
         if not self.raw.is_relative_to(data.resolve()):raise ValueError('raw directory outside input session')
         self.files=sorted((p for p in self.raw.glob('segment_*.bin') if re.fullmatch(r'segment_[0-9]+\.bin',p.name)),key=lambda p:int(p.stem.split('_')[-1]))
-        self.front=NxFront(libs/'libnx_front.so',na,nr,threads,az_tile=az_tile);stack.callback(self.front.close)
-        self.remap=NxRemap(libs/'libnx_remap.so',na,nr,velocity,m['timing']['within_frame_prf_hz'],spacing,threads,mode);stack.callback(self.remap.close)
+        self.fft_threads=threads if fft_threads is None else fft_threads
+        self.front=NxFront(libs/'libnx_front.so',na,nr,self.fft_threads,az_tile=az_tile);stack.callback(self.front.close)
+        if not self.files:raise ValueError('no completed ADC frames in the session')
+        self.fft_selection=self.front.select_layout(fft_layout,self.read(self.files[0]) if fft_layout=='auto' else None)
+        axes=(p.range_span_m,p.wavelength_m) if p.geometry=='contract' else None
+        self.remap=NxRemap(libs/'libnx_remap.so',na,nr,velocity,p.prf_hz,spacing,threads,mode,physical_axes=axes);stack.callback(self.remap.close)
         sh=self.remap.shape;self.image=None;self.gray=None;self.libs=libs;self.threads=threads
         self.active_gray=None;self.raster=None;self.geometry_plane=np.broadcast_to(np.uint8(0),sh);self.views={};self.stack=stack
     def read(self,path):
@@ -79,7 +82,7 @@ class NxSingleFrame:
             from intensity_gray import GrayRenderer
             self.image=np.empty((1,self.remap.active),'D')
             self.gray=GrayRenderer(self.libs/'libintensity.so',self.image.shape,self.threads,flip_y=False);self.stack.callback(self.gray.close)
-        t=time.monotonic();words=self.read(path);q=time.monotonic();s=self.front.full(words);self.remap.compact(s,self.image);u=time.monotonic()
+        t=time.monotonic();words=self.read(path);q=time.monotonic();s=self.front.complete(words);self.remap.compact(s,self.image);u=time.monotonic()
         plan=det.input_plan(self.geometry_plane,encoding,rotation)
         if need_display:
             if self.raster is None:self.raster=np.empty(self.remap.shape,'u1');self.active_gray=np.empty(self.image.shape,'u1')
@@ -110,6 +113,9 @@ def main():
     grp=p.add_mutually_exclusive_group(required=True);grp.add_argument('--images',type=Path);grp.add_argument('--nx-session',type=Path)
     p.add_argument('--encoding',choices=ENCODINGS);p.add_argument('--fast-model',type=Path);p.add_argument('--stitch-config',type=Path)
     p.add_argument('--velocity-mps',type=float);p.add_argument('--grid-spacing-m',type=float,default=.03);p.add_argument('--interp',choices=['spline','spline-cell','spline-speed','bilinear'],default='spline-cell')
+    p.add_argument('--geometry',choices=['auto','contract','nx-legacy'],default='auto',help='ADC only: preserve the archived preview or derive axes from the capture waveform')
+    p.add_argument('--fft-threads',type=int,choices=range(1,9),help='X100 workers for the FFT only; defaults to the imaging worker budget')
+    p.add_argument('--fft-layout',choices=['rows','packed','auto'],default='rows',help='packed and auto require a nonzero --az-tile')
     p.add_argument('--rotation',type=int,choices=[0,90,180,270],default=90);p.add_argument('--threads',type=int,default=4)
     p.add_argument('--runtime',choices=['python','native','native-bind','isolated'],default='python',help='native modes need build_native_ort.sh; isolated replaces the private EP worker at a bounded number of requests')
     p.add_argument('--worker-period',type=int,default=8192)
@@ -142,7 +148,9 @@ def main():
     with ExitStack() as stack:
         detectors=Detectors(stack,a.root,a.libs,a.fast_model,a.stitch_config,a.rotation,runtime=a.runtime,worker_period=a.worker_period);nx=None
         if a.nx_session:
-            nx=NxSingleFrame(stack,a.nx_session,a.libs,a.velocity_mps,a.grid_spacing_m,image_threads,a.interp,a.az_tile);files=nx.files
+            if a.host_layout!='shared' and a.fft_threads and a.fft_threads>image_threads:
+                raise ValueError('FFT worker count exceeds the selected imaging CPU set')
+            nx=NxSingleFrame(stack,a.nx_session,a.libs,a.velocity_mps,a.grid_spacing_m,image_threads,a.interp,a.az_tile,a.geometry,a.fft_threads,a.fft_layout);files=nx.files
         elif a.images.is_dir():files=sorted(f for f in a.images.iterdir() if f.is_file() and f.suffix.lower() in ('.png','.bmp','.jpg','.jpeg','.tif','.tiff'))
         else:files=[a.images]
         if not files:raise ValueError('no completed inputs')
@@ -204,6 +212,6 @@ def main():
              'scope':'offline replay; cold model load may appear in the first frame; coordinates are pixels of the original oriented raster; no sensor acquisition or ground-truth accuracy claim'}
         run.update(time_from_command_main_to_first_boxes_ms=first_result*1000,time_from_command_main_through_outputs_s=time.monotonic()-entry,display=display_stats,runtime=a.runtime,preview_format=a.preview_format,preview_size=a.preview_size,png_level=a.png_level,png_backend=a.png_backend,png_filter=a.png_filter if a.png_backend!='pillow' else 'library-selected',adc_buffer=a.adc_buffer)
         if a.runtime=='isolated':run['worker_lifetime']={k:v.native.stats() for k,v in detectors.models.items()}
-        if nx:run.update(scenario_velocity_mps=a.velocity_mps,spacing_m=a.grid_spacing_m,interpolation=a.interp,nx_engine=a.nx_engine,az_tile=a.az_tile,footprint=a.footprint,within_frame_prf_hz=nx.meta['timing']['within_frame_prf_hz'])
+        if nx:run.update(scenario_velocity_mps=a.velocity_mps,spacing_m=a.grid_spacing_m,interpolation=a.interp,nx_engine=a.nx_engine,az_tile=a.az_tile,footprint=a.footprint,within_frame_prf_hz=nx.profile.prf_hz,frame_profile=nx.profile.report(),fft_threads=nx.fft_threads,fft_plan=nx.fft_selection)
         (a.output/'run.json').write_text(json.dumps(run,ensure_ascii=False,indent=2),encoding='utf8');print(json.dumps(run,ensure_ascii=False),flush=True)
 if __name__=='__main__':main()

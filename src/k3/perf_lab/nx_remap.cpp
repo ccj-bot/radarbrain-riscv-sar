@@ -45,17 +45,17 @@ struct Axis{
 struct Entry{uint32_t pix,cell;double tx,ty;};
 struct Selection {std::vector<int32_t> ids;std::vector<uint32_t> starts;std::vector<double> x,y;};
 struct P{
-    int na,nr,nx,ny,nt;bool spline,group,retarget;double v=0.,prf=0.;
+    int na,nr,nx,ny,nt;bool spline,group,retarget;double v=0.,prf=0.,lambda=0.;
     Axis a,r;std::vector<Entry> e;std::vector<Z> da,dr,dar;
     std::vector<uint32_t> offsets,cells,pix,screen;std::vector<double> tx,ty;
     std::vector<uint32_t> range_start;
     std::weak_ptr<const Selection> recent_selection;
 };
 constexpr double pi=3.14159265358979323846;
-Axis az_axis(int na,double v,double prf){
-    constexpr double lambda=3.e8/7.6e10;Axis a;a.x.reserve(na);
+Axis az_axis(int na,double v,double prf,double lambda){
+    Axis a;a.x.reserve(na);
     for(int i=0;i<na;i++){
-        double fa=(i-na/2.)/na*prf,q=fa*lambda/(2.*v),period=std::floor((q+1.)/2.);
+        double fa=double(i-na/2)/na*prf,q=fa*lambda/(2.*v),period=std::floor((q+1.)/2.);
         auto ang=std::asin((q+1.)-2.*period-1.)*180./pi+180.*period;if(!std::isfinite(ang))throw 1;
         a.x.push_back(ang);
     }
@@ -95,7 +95,7 @@ void fixed_range_angle_order(P& p){
     p.range_start[p.nr]=uint32_t(k);std::vector<Entry>().swap(p.e);
 }
 void rebind(P& p,double v){
-    Axis a=az_axis(p.na,v,p.prf);std::vector<uint32_t> starts,cells;
+    Axis a=az_axis(p.na,v,p.prf,p.lambda);std::vector<uint32_t> starts,cells;
     starts.reserve(p.cells.capacity()+1);cells.reserve(p.cells.capacity());
     // Both axes are sorted. Per occupied range / Doppler cell, find the end of its
     // run by binary search. No per-pixel rewrite, approximate speed key or RF reuse.
@@ -282,16 +282,22 @@ void ensure_samples(const void* owner,const int32_t* ids,int count){
     f.selected_evals+=changed;
 }
 }
-extern "C" void* nx_lut_create(int na,int nr,double v,double prf,double spacing,int nt,int spline,int* shape){
+static void* create_lut(int na,int nr,double v,double prf,double spacing,int nt,int spline,int* shape,
+                        double R,double lambda,bool contract){
     if(na<4||nr<4||na>32768||nr>32768||int64_t(na)*nr>INT32_MAX||!(v>0.)||!std::isfinite(v)||!(prf>0.)||!std::isfinite(prf)||
-       !(spacing>=.005&&spacing<=10.)||nt<1||nt>64||!shape)return nullptr;
+       !(spacing>=.005&&spacing<=10.)||nt<1||nt>64||!shape||!std::isfinite(R)||!(R>0.)||
+       !std::isfinite(lambda)||!(lambda>0.))return nullptr;
+    double cols=std::floor(2*R/spacing+.5)+1,rows=std::floor(R/spacing+.5)+1;
+    if(rows<2||cols<2||cols*rows>=INT32_MAX||(contract&&cols*rows>16000000))return nullptr;
     try{
         auto p=std::make_unique<P>();p->na=na;p->nr=nr;p->nt=nt;p->spline=bool(spline);p->group=spline==2||spline==3;p->retarget=spline==3;p->prf=prf;
-        constexpr double R=40.,fs=2.25e7,c=3.e8;const double slope=fs*c/(2.*R);
-        for(int i=0;i<nr;i++)p->r.x.push_back(-(double(i+1)/nr)*fs/(-slope)*c/2.);
-        p->r.factor();if(!p->retarget){p->a=az_axis(na,v,prf);p->v=v;}
-        int nx=p->nx=int(std::floor(2*R/spacing+.5))+1,ny=p->ny=int(std::floor(R/spacing+.5))+1;
-        if(int64_t(nx)*ny>=INT32_MAX)return nullptr;
+        p->lambda=lambda;
+        // Reproduce the one-based NX display axis and its original rounding only
+        // for the historical preset. The physical positive-beat FFT has DC at k=0.
+        constexpr double fs=2.25e7,c=3.e8,slope=fs*c/(2.*40.);
+        for(int i=0;i<nr;i++)p->r.x.push_back(contract?i*(R/nr):-(double(i+1)/nr)*fs/(-slope)*c/2.);
+        p->r.factor();if(!p->retarget){p->a=az_axis(na,v,prf,lambda);p->v=v;}
+        int nx=p->nx=int(cols),ny=p->ny=int(rows);
         p->e.reserve(size_t(nx)*ny*53/100);
         for(int y=0;y<ny;y++)for(int x=0;x<nx;x++){
             double ax=-R+(nx-1-x)*spacing,ay=y*spacing,ar=std::sqrt(ax*ax+ay*ay);
@@ -306,6 +312,13 @@ extern "C" void* nx_lut_create(int na,int nr,double v,double prf,double spacing,
         if(p->retarget){fixed_range_angle_order(*p);rebind(*p,v);}else if(p->group)group_cells(*p);
         shape[0]=ny;shape[1]=nx;return p.release();
     }catch(...){return nullptr;}
+}
+extern "C" void* nx_lut_create(int na,int nr,double v,double prf,double spacing,int nt,int spline,int* shape){
+    return create_lut(na,nr,v,prf,spacing,nt,spline,shape,40.,3.e8/7.6e10,false);
+}
+extern "C" void* nx_lut_create_profile(int na,int nr,double v,double prf,double spacing,int nt,int spline,
+                                        int* shape,double range_span,double wavelength){
+    return create_lut(na,nr,v,prf,spacing,nt,spline,shape,range_span,wavelength,true);
 }
 extern "C" uint64_t nx_lut_bytes(void* h){
     const auto& p=*static_cast<P*>(h);return p.e.capacity()*sizeof(Entry)+(p.da.size()+p.dr.size()+p.dar.size())*sizeof(Z)+
@@ -339,6 +352,13 @@ extern "C" void nx_scatter_gray(void* h,const uint8_t* active,uint8_t* out){
             for(size_t i=0;i<p.e.size();i++){int pos=p.e[i].pix;out[(p.ny-1-pos/p.nx)*p.nx+pos%p.nx]=active[i];}
         }
     }
+}
+// The standalone imager owns a zero-seeded output with immutable geometry.
+// Every active pixel is overwritten on every frame; outside pixels stay zero.
+extern "C" void nx_scatter_fixed_gray(void* h,const uint8_t* active,uint8_t* out){
+    const auto& p=*static_cast<P*>(h);
+    #pragma omp parallel for num_threads(p.nt) schedule(static)
+    for(size_t i=0;i<p.screen.size();i++)out[p.screen[i]]=active[i];
 }
 static void eval_remap(void* h,const Z* spec,Z* dst,bool compact,double* power=nullptr,double* result=nullptr){
     auto& p=*static_cast<P*>(h);const int n=p.nx*p.ny,nr=p.nr;

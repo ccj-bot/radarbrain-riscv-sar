@@ -151,12 +151,28 @@ def derive_radar_timing(config_path: str | Path) -> dict[str, Any]:
     if center_frequency_hz <= 0.0 or adc_bandwidth_hz <= 0.0:
         raise TimingError("selected profile produced invalid RF center frequency or ADC bandwidth")
 
+    # These describe the existing wire contract; they never change acquisition.
+    # Bytes per chirp alone cannot distinguish an I/Q swap or a different lane map.
+    layout = {"adcBits": 2, "adcFormat": 1, "adcBitsD": 2, "adcFmt": 1, "rxChanEn": 15,
+              "iqSwapSel": 0, "chInterleave": 0, "laneEn": 15, "laneFmtMap": 0, "laneParamCfg": 1}
+    observed = {key: set() for key in layout}
+    observed["channelRx"] = set()
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = _ASSIGNMENT.match(line)
+        if m and m[1] in observed:
+            observed[m[1]].add(_parse_int(m[2]))
+    rx_masks = observed["channelRx"]
+    supported_layout = (len(rx_masks) == 1 and all(v & 1 for v in rx_masks)
+                        and all(observed[k] == {v} for k, v in layout.items()))
+    offsets = ("startFreqVar", "freqSlopeVar", "idleTimeVar", "adcStartTimeVar")
     return {
         "schema": "nx-radar-physical-timing/v1",
         "config_path": str(path),
         "profile_id": profile_id,
         "selected_chirp_indices": list(range(chirp_start, chirp_end + 1)),
         "selected_tx_masks": tx_masks,
+        "selected_chirp_offsets_zero": all(row.get(k) == 0 for row in selected for k in offsets),
+        "adc_word_layout": "I0I1I2I3Q0Q1Q2Q3-le-i16" if supported_layout else None,
         "unique_chirps_per_loop": len(selected),
         "loop_count": loop_count,
         "chirps_per_frame": chirps_per_frame,

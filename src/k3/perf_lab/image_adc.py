@@ -18,27 +18,27 @@ from replay_k3 import NxSingleFrame
 
 class StandaloneImager:
     """Gray/RGB buffers belong to the imager. A synchronous consumer must copy a frame if it keeps it."""
-    def __init__(self, stack, source, libs, velocity, spacing=.03, threads=4, slots=2):
+    def __init__(self, stack, source, libs, velocity, spacing=.03, threads=4, slots=2, geometry='auto', fft_threads=None, fft_layout='rows'):
         if slots not in (1, 2):
             raise ValueError('expected one or two imaging slots')
-        self.nx = NxSingleFrame(stack, source, libs, velocity, spacing, threads, 'spline-cell', 16)
+        self.nx = NxSingleFrame(stack, source, libs, velocity, spacing, threads, 'spline-cell', 16, geometry, fft_threads, fft_layout)
         self.read = self.nx.reader(True)
         r = self.nx.remap
         self.frames = [stack.enter_context(EnergyFrame(r, narrow=True)) for _ in range(slots)]
         self.gray = stack.enter_context(GrayRenderer(libs / 'libintensity.so', (1, r.active),
                                                    threads, flip_y=False, certify=True))
         self.active = np.empty((1, r.active), 'u1')
-        self.raster = np.empty(r.shape, 'u1')
+        self.raster, self.write_gray = r.fixed_gray_raster()
         self.rgb = None
         self.palette = DisplayPalette(libs / 'libpalette.so', rgb_table('nx-jet15000-white0'), threads)
         self.worker = stack.enter_context(ThreadPoolExecutor(1)) if slots == 2 else None
 
     def _image(self, slot, path):
-        self.frames[slot].update(self.nx.front.full(self.read(path)))
+        self.frames[slot].update(self.nx.front.complete(self.read(path)))
 
     def _finish(self, slot, color):
         self.frames[slot].gray(self.gray, self.active)
-        self.nx.remap.scatter_gray(self.active, self.raster)
+        self.write_gray(self.active)
         if not color:
             return self.raster
         if self.rgb is None:
@@ -79,6 +79,9 @@ def main():
     p.add_argument('--threads',type=int,default=4)
     p.add_argument('--slots',type=int,choices=[1,2],default=2)
     p.add_argument('--format',choices=['gray','rgb'],default='gray')
+    p.add_argument('--geometry',choices=['auto','contract','nx-legacy'],default='auto')
+    p.add_argument('--fft-threads',type=int,choices=range(1,9),help='FFT workers only; remapping still uses --threads')
+    p.add_argument('--fft-layout',choices=['rows','packed','auto'],default='rows')
     p.add_argument('--benchmark-frames',type=int,default=0,help='reopen and image each scheduled file; measure the entire loop without PNG encoding')
     p.add_argument('--no-png',action='store_true')
     a=p.parse_args()
@@ -86,7 +89,7 @@ def main():
         raise ValueError('fresh output, positive velocity and nonnegative benchmark length required')
     color=a.format=='rgb'
     with ExitStack() as stack:
-        imager=StandaloneImager(stack,a.data,a.libs,a.velocity_mps,a.spacing,a.threads,a.slots)
+        imager=StandaloneImager(stack,a.data,a.libs,a.velocity_mps,a.spacing,a.threads,a.slots,a.geometry,a.fft_threads,a.fft_layout)
         files=imager.nx.files
         if not files:raise ValueError('no completed ADC frame files')
         a.output.mkdir(parents=True)
@@ -109,8 +112,9 @@ def main():
             if hashlib.sha256(result).hexdigest()!=rows[idx]['output_sha256']:raise RuntimeError('last frame hash changed during benchmark')
             bench={'frames':a.benchmark_frames,'seconds':seconds,'fps':a.benchmark_frames/seconds}
         import sys
-        report={'source_shape_hw':imager.raster.shape,'spacing_m':a.spacing,'velocity_mps':a.velocity_mps,
-                'format':a.format,'slots':a.slots,'math_threads':a.threads,'onnxruntime_loaded':'onnxruntime' in sys.modules,
+        report={'source_shape_hw':imager.raster.shape,'frame_profile':imager.nx.profile.report(),'spacing_m':a.spacing,'velocity_mps':a.velocity_mps,
+                'format':a.format,'slots':a.slots,'math_threads':a.threads,'fft_threads':imager.nx.fft_threads,
+                'fft_plan':imager.nx.fft_selection,'onnxruntime_loaded':'onnxruntime' in sys.modules,
                 'inputs':rows,'benchmark':bench,'scope':'page-cached ADC file reopen/read, FFT, natural spline, current intensity and full raster, including coloring for RGB. Warm throughput includes fill/drain, excludes PNG, hashing, model, sensor and acquisition.'}
         (a.output/'imaging.json').write_text(json.dumps(report,indent=2))
         print(a.format,a.slots,bench,'onnxruntime_loaded:',report['onnxruntime_loaded'],flush=True)
