@@ -18,10 +18,10 @@ from replay_k3 import NxSingleFrame
 
 class StandaloneImager:
     """Gray/RGB buffers belong to the imager. A synchronous consumer must copy a frame if it keeps it."""
-    def __init__(self, stack, source, libs, velocity, spacing=.03, threads=4, slots=2, geometry='auto', fft_threads=None, fft_layout='rows'):
+    def __init__(self, stack, source, libs, velocity, spacing=.03, threads=4, slots=2, geometry='auto', fft_threads=None, fft_layout='rows', *, live=False):
         if slots not in (1, 2):
             raise ValueError('expected one or two imaging slots')
-        self.nx = NxSingleFrame(stack, source, libs, velocity, spacing, threads, 'spline-cell', 16, geometry, fft_threads, fft_layout)
+        self.nx = NxSingleFrame(stack, source, libs, velocity, spacing, threads, 'spline-cell', 16, geometry, fft_threads, fft_layout,live=live)
         self.read = self.nx.reader(True)
         r = self.nx.remap
         self.frames = [stack.enter_context(EnergyFrame(r, narrow=True)) for _ in range(slots)]
@@ -68,6 +68,23 @@ class StandaloneImager:
             if consume is not None:
                 consume(f, frame)
             submit(slot)
+
+    def run_live(self, paths, consume, color=False):
+        """A file generator may block for the next radar frame; deliver the preceding image independently."""
+        if self.worker is None:
+            return self.run(paths,color,consume)
+        def deliver(path,slot,image_done):
+            image_done.result()
+            consume(path,self._finish(slot,color))
+        pending=[None]*len(self.frames)
+        with ThreadPoolExecutor(1) as finish:
+            for i,path in enumerate(paths):
+                slot=i%len(pending)
+                if pending[slot] is not None:pending[slot].result()
+                ready=self.worker.submit(self._image,slot,path)
+                pending[slot]=finish.submit(deliver,path,slot,ready)
+            for task in pending:
+                if task is not None:task.result()
 
 
 def main():

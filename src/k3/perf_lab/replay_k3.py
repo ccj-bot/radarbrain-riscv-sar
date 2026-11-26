@@ -38,7 +38,7 @@ class Detectors:
 
 class NxSingleFrame:
     """Own the math plans for exactly one independently timed physical frame at a time."""
-    def __init__(self,stack,data,libs,velocity,spacing,threads,mode,az_tile=0,geometry='auto',fft_threads=None,fft_layout='rows'):
+    def __init__(self,stack,data,libs,velocity,spacing,threads,mode,az_tile=0,geometry='auto',fft_threads=None,fft_layout='rows',*,live=False):
         from nx_cpu import NxFront,NxRemap
         from nx_profile import resolve_profile
         self.meta=m=json.loads((data/'imaging_input.json').read_text())
@@ -49,7 +49,7 @@ class NxSingleFrame:
         self.files=sorted((p for p in self.raw.glob('segment_*.bin') if re.fullmatch(r'segment_[0-9]+\.bin',p.name)),key=lambda p:int(p.stem.split('_')[-1]))
         self.fft_threads=threads if fft_threads is None else fft_threads
         self.front=NxFront(libs/'libnx_front.so',na,nr,self.fft_threads,az_tile=az_tile);stack.callback(self.front.close)
-        if not self.files:raise ValueError('no completed ADC frames in the session')
+        if not self.files and (not live or fft_layout=='auto'):raise ValueError('no completed ADC frames; live startup requires a named FFT layout')
         self.fft_selection=self.front.select_layout(fft_layout,self.read(self.files[0]) if fft_layout=='auto' else None)
         axes=(p.range_span_m,p.wavelength_m) if p.geometry=='contract' else None
         self.remap=NxRemap(libs/'libnx_remap.so',na,nr,velocity,p.prf_hz,spacing,threads,mode,physical_axes=axes);stack.callback(self.remap.close)

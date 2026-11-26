@@ -39,6 +39,8 @@ python run_demo.py --output runs/bp_demo
 
 ## 雷达和相机采集
 
+K3 直接控制 AWR2243、接收 DCA1000 并现场成像/识别，使用[实时采集入口](K3_LIVE_CAPTURE.md)。下面是原 NX 整站（含相机）入口。
+
 `src/acquisition/radar_stack/web/server.py` 为服务入口，`fpga_udp/` 为驱动源码。
 原实现针对 NX / Ubuntu 22.04 / ARM64 / Python 3.10，依赖 GStreamer、GI、GTK/WebKit、FTDI 和 C++17。
 本仓库移除了预编译 ARM64 库及可执行二进制；迁移到 RISC-V 需要重编译驱动并适配环境。

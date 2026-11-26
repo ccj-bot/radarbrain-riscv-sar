@@ -47,6 +47,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "mmw_config.h"
+#include <ctype.h>
 
 /****************************************************************************************
 * MACRO DEFINITIONS
