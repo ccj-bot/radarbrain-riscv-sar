@@ -89,10 +89,14 @@ def run(session):
             mark('programmed_sensor_frames',frames+1)
             configure_dca_capture(peer,4096,session/'dca_config_snapshot.json',bind_ip=local)
         with (session/'receiver.log').open('w') as log:
+            # Allow about one second of ADC to absorb a temporary writer stall.
+            # Bound resident memory independently of capture duration.
+            packets=min(65536,max(8192,math.ceil(size*meta['timing']['frame_rate_hz']/1456)))
+            mark('receiver_queue_packets',packets)
             proc=subprocess.Popen([str(release/'bin/dca_segment_receiver'),'--bind-ip',local,
                 '--source-ip',peer,'--port',str(port),'--discover-source-port','1','--session',str(session),
                 '--chirp-bytes',str(meta['bytes_per_chirp']),'--segment-bytes',str(size),'--max-bytes',str(size*frames),
-                '--queue-packets','8192','--reorder-window','64','--evidence-packets','8',
+                '--queue-packets',str(packets),'--reorder-window','64','--evidence-packets','8',
                 '--idle-timeout-ms','5000','--reserve-bytes',str(1024**3)],stdout=log,stderr=subprocess.STDOUT)
         ready=radar/'receiver_live.json';deadline=time.monotonic()+7
         while not ready.exists():
@@ -114,10 +118,17 @@ def run(session):
     finally:
         errs=[]
         if started:
-            # A finite capture may already have raised the frame-end event.
+            # The receiver finishes on frame N; the sensor is programmed for N+1.
+            # Let the last hardware frame send its normal end event before sending
+            # a competing SPI stop. Abort/error paths still request a stop immediately.
+            if receipt.get('complete_frames')==frames and 'error' not in receipt:
+                deadline=time.monotonic()+max(.25,2/meta['timing']['frame_rate_hz'])
+                while hw.k3_radar_running() and time.monotonic()<deadline:time.sleep(.005)
             if hw.k3_radar_running():
                 rc=hw.k3_radar_stop()
+                mark('sensor_stop',{'method':'stop_command','return_code':rc})
                 if rc and hw.k3_radar_running():errs.append(f'stop sensor: {rc}')
+            else:mark('sensor_stop',{'method':'frame_end_event'})
         if stream:
             try:stop_dca_stream(peer,4096,bind_ip=local)
             except Exception as e:errs.append(str(e))

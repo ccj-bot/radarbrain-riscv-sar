@@ -32,7 +32,18 @@ def check(s):
     with Image.open(s/'frame-000000.png') as im:
         raster=list(im.size);levels=len(im.getcolors(256) or [])
     q=result['quality'];t=m['timing']
+    sampled=result.get('detection')
+    if sampled:
+        imgs=[json.loads(line) for line in (s/'frames.jsonl').read_text().splitlines()]
+        ids=[json.loads(line)['index'] for line in (s/'detections.jsonl').read_text().splitlines()]
+        submitted=[r['index'] for r in imgs if r['detection']=='submitted']
+        if ([r['index'] for r in imgs]!=list(range(len(records))) or submitted!=ids or
+                len(ids)!=sampled['completed'] or any(i%sampled['every'] for i in ids) or
+                len(range(0,len(imgs),sampled['every']))!=len(ids)+sampled['skipped_busy']):
+            raise ValueError('sampled detector results do not match the selected physical frames')
     return dict(session=s.name,source=c['source'],mode=result['mode'],chirps=na,samples=nr,
+        result_kind=result.get('result_kind','gray' if result['mode']=='gray' else 'detection'),
+        result_fps=result.get('result_fps'),sampled_detection=sampled,
         pri_us=t['chirp_period_us'],fs_msps=t['adc_sample_rate_hz']/1e6,
         slope_mhz_us=t['frequency_slope_mhz_per_us'],configured_fps=t['frame_rate_hz'],
         received_fps=result['input_fps'],completed=len(records),frame_bytes=size,

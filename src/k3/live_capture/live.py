@@ -48,6 +48,7 @@ def prepare(a):
     m['status']='live_imaging_requested';m['source']=src
     write_json(s/'imaging_input.json',m);p=resolve_profile(m,a.geometry,s/'radar_config_snapshot.cfg')
     write_json(s/'live_config.json',{'release':str(RELEASE),'source':src,'frames':a.frames,
+               'mode':a.mode,'detect_every':a.detect_every,
                'expected_registers':registers(s/'radar_config_snapshot.cfg',a.frames+1),
                'replay_session':str(a.replay_session.resolve()) if a.replay_session else None})
     return s,p,src
@@ -105,12 +106,21 @@ def run(a):
             row={'index':i,'done_monotonic_ns':time.monotonic_ns(),**out,**times}
             rows.append(row);frameslog.write(json.dumps(row)+'\n')
             if img is not None:sink.offer((i,img))
-        if a.mode=='gray':
+        sampled=None
+        if a.mode=='gray' or a.detect_every>1:
             im=StandaloneImager(st,s,libs,a.velocity_mps,a.spacing,4,2,a.geometry,live=True)
+            if a.mode=='detect':
+                from sampled_detector import SampledDetector
+                detectors=Detectors(st,K3,libs,a.model);route,det=detectors.select(im.raster.shape)
+                log=st.enter_context((s/'detections.jsonl').open('w',buffering=1))
+                sampled=SampledDetector(st,det,im.raster,enc,a.detect_every,log)
             def process(files):
                 def emit(f,raster):
-                    i=int(f.stem[8:]);record(i,{}, {},raster.copy() if wanted(i) else None)
+                    i=int(f.stem[8:]);preview=raster.copy() if wanted(i) else None
+                    state={'detection':sampled.offer(i,raster,owned=preview)} if sampled else {}
+                    record(i,state,{},preview)
                 im.run_live(files,emit)
+                if sampled:sampled.finish()
         else:
             nx=NxSingleFrame(st,s,libs,a.velocity_mps,a.spacing,4,'spline-cell',16,a.geometry,live=True)
             detectors=Detectors(st,K3,libs,a.model);route,det=detectors.select(nx.remap.shape)
@@ -129,22 +139,31 @@ def run(a):
                               cwd=s,stdout=capturelog,stderr=subprocess.STDOUT,start_new_session=True)
         st.callback(end_producer,proc)
         process(paths(s,a.frames,proc))
-        if proc.wait(timeout=12) or len(rows)!=a.frames:raise RuntimeError('incomplete capture; see hardware.log')
+        if proc.wait(timeout=30) or len(rows)!=a.frames:raise RuntimeError('incomplete capture; see hardware.log')
         sink.close()
         with (s/'radar/radar_segments.csv').open() as f:segments=list(csv.DictReader(f))
         ns=lambda r,key:int(r[key])
         lags=[(ns(r,'done_monotonic_ns')-ns(seg,'last_receive_monotonic_ns'))/1e6 for r,seg in zip(rows,segments)]
         def rate(x):return (len(x)-1)*1e9/(x[-1]-x[0]) if len(x)>1 and x[-1]>x[0] else None
-        report={'source':source,'mode':a.mode,'completed_frames':len(rows),'profile':profile.report(),
+        box_rows=sampled.rows if sampled else rows
+        report={'source':source,'mode':a.mode,'result_kind':'gray' if a.mode=='gray' or sampled else 'detection',
+                'completed_frames':len(rows),'profile':profile.report(),
                 'spacing_m':a.spacing,'assumed_velocity_mps':a.velocity_mps,
                 'input_fps':rate([ns(r,'last_receive_monotonic_ns') for r in segments]),
                 'result_fps':rate([r['done_monotonic_ns'] for r in rows]),
                 'last_packet_to_result_ms_p50_p95':np.percentile(lags,[50,95]).tolist(),
-                'frames_with_boxes':sum(bool(r['boxes']) for r in rows) if a.mode=='detect' else None,
+                'frames_with_boxes':sum(bool(r['boxes']) for r in box_rows) if a.mode=='detect' else None,
                 'preview':dict(sink.count),'quality':json.loads((s/'radar/radar_quality_summary.json').read_text())}
         if a.mode=='detect':
+            if sampled:
+                lags_detection=[(r['done_monotonic_ns']-ns(segments[r['index']],'last_receive_monotonic_ns'))/1e6 for r in box_rows]
+                report['detection']={'every':a.detect_every,'eligible':len(range(0,a.frames,a.detect_every)),
+                    'completed':len(box_rows),'skipped_busy':sampled.busy_skips,
+                    'result_fps':rate([r['done_monotonic_ns'] for r in box_rows]),
+                    'last_packet_to_result_ms_p50_p95':np.percentile(lags_detection,[50,95]).tolist()}
+            stages=('prepare_ms','network_ms','decode_ms') if sampled else ('read_ms','fft_ms','remap_ms','gray_tensor_ms','network_ms','decode_ms')
             report.update(model_sha256=det.model_hash,route=route,stage_p50_ms={
-                k:float(np.median([r[k] for r in rows])) for k in ('read_ms','fft_ms','remap_ms','gray_tensor_ms','network_ms','decode_ms')})
+                k:float(np.median([r[k] for r in box_rows])) for k in stages})
         write_json(s/'live_result.json',report)
         print('DONE',len(rows),'frames; last packet to result p50/p95 ms:',report['last_packet_to_result_ms_p50_p95'],flush=True)
 
@@ -152,6 +171,8 @@ def run(a):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--frames',type=int,default=120);p.add_argument('--mode',choices=['gray','detect'],default='gray')
+    p.add_argument('--detect-every',type=int,default=1,metavar='N',
+                   help='detect every frame (1), or image every frame and schedule YOLO every Nth frame')
     p.add_argument('--chirps',type=int,help='chirps per physical frame (not the number of output frames)')
     p.add_argument('--frame-hz',type=float,help='frame rate; when omitted the template period is extended only if needed')
     p.add_argument('--pri-us',type=float,help='within-frame chirp period in microseconds')
@@ -168,6 +189,7 @@ if __name__=='__main__':
     p.add_argument('--replay-session',type=Path,help='test only: send archived ADC via loopback; no hardware commands')
     a=p.parse_args()
     if not 1<=a.frames<=65534 or not a.velocity_mps>0 or a.preview_every<0:p.error('invalid capture arguments')
+    if a.detect_every<1 or (a.detect_every!=1 and a.mode!='detect'):p.error('--detect-every N requires N >= 1 and detect mode')
     def stop(sig,frame):raise KeyboardInterrupt
     signal.signal(signal.SIGTERM,stop)
     run(a)
